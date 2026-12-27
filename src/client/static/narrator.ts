@@ -68,7 +68,7 @@ async function ask(system: string, user: object): Promise<unknown> {
   if (!config.apiKey) throw new Error('AI_NOT_CONFIGURED');
   if (config.provider === 'gemini') {
     const model = config.model.replace(/^models\//, '');
-    const response = await fetch(`${config.baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(config.apiKey)}`, {
+    const response = await providerFetch(config, `${config.baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(config.apiKey)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -91,7 +91,7 @@ async function ask(system: string, user: object): Promise<unknown> {
     const fenced = content.match(/```(?:json)?\s*([\s\S]*?)```/i);
     return JSON.parse(fenced?.[1] || content);
   }
-  const response = await fetch(`${config.baseUrl}/chat/completions`, {
+  const response = await providerFetch(config, `${config.baseUrl}/chat/completions`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${config.apiKey}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -108,6 +108,29 @@ async function ask(system: string, user: object): Promise<unknown> {
   if (!content) throw new Error('Risposta AI vuota');
   const fenced = content.match(/```(?:json)?\s*([\s\S]*?)```/i);
   return JSON.parse(fenced?.[1] || content);
+}
+
+async function providerFetch(config: LocalConfig, url: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'TimeoutError') {
+      throw new Error(`Il provider ${config.provider} non ha risposto entro il tempo previsto.`);
+    }
+    throw new Error(`Impossibile contattare il provider ${config.provider}. Verifica chiave, modello, URL base e le autorizzazioni CORS oppure attiva la modalità locale.`);
+  }
+}
+
+export async function testAiConnection(): Promise<void> {
+  const config = localConfig();
+  if (!config.apiKey) throw new Error('Inserisci prima una chiave API');
+  const result = await ask(
+    'Esegui una verifica tecnica. Rispondi esclusivamente con JSON valido: {"ok":true}',
+    { check: true }
+  );
+  if (typeof result !== 'object' || result === null || !('ok' in result) || result.ok !== true) {
+    throw new Error('Il provider ha risposto, ma non supporta il formato JSON richiesto.');
+  }
 }
 
 export async function startingItems(names: [string, string], world: string): Promise<[InventoryItem, InventoryItem]> {

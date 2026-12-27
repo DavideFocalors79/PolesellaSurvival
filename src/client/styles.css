@@ -189,6 +189,8 @@ select { appearance: auto; }
 .connection-state { border: 1px solid var(--line); padding: 11px 13px; font-size: 10px; color: #8b998f; margin-bottom: 17px; }
 .connection-state i { display: inline-block; width: 6px; height: 6px; background: #b28b56; border-radius: 50%; margin-right: 9px; }
 .connection-state.connected i { background: var(--accent); }
+.connection-state.pending i { background: #d7a858; }
+.settings-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .form-grid { margin-bottom: 17px; }
 .form-grid .full { grid-column: 1 / -1; }
 .field-note { color: #69776e; font-size: 9px !important; margin-bottom: 0; }
@@ -305,6 +307,8 @@ select { appearance: auto; }
   .form-actions { position: sticky; bottom: calc(-22px - env(safe-area-inset-bottom)); margin-inline: -18px; padding: 14px 18px calc(14px + env(safe-area-inset-bottom)); background: #121c17; border-top: 1px solid var(--line); }
   .form-actions button { min-height: 46px; }
   .form-actions .primary { flex: 1; }
+  .settings-actions { align-items: stretch; flex-direction: column; }
+  .settings-actions button { min-height: 46px; }
   .save-row { gap: 8px; }
   .save-row .text-button, .save-row .icon-button { min-height: 44px; }
   .document-list > div { align-items: flex-start; flex-wrap: wrap; }

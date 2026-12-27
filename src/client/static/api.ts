@@ -3,7 +3,7 @@ import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { AiConfigPublic, GameState, GameSummary, NewGameRequest, SaveExport } from '../../shared/types.ts';
 import { allDocuments, allGames, documentValue, gameValue, removeDocumentValue, removeGameValue, saveDocumentValue, saveGameValue } from './idb.ts';
 import { applyTurn, createCampaignStates } from './engine.ts';
-import { aiPublicConfig, narrateTurn, saveAiConfig, startingItems } from './narrator.ts';
+import { aiPublicConfig, narrateTurn, saveAiConfig, startingItems, testAiConnection } from './narrator.ts';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 type WorldDocument = { id: string; name: string; text: string; pageCount: number; uploadedAt: string };
@@ -25,6 +25,7 @@ async function initialize(game: GameState): Promise<GameState> {
 export const staticApi = {
   config: async () => aiPublicConfig(),
   saveConfig: async (value: Partial<AiConfigPublic> & { apiKey?: string }) => saveAiConfig(value),
+  testAiConnection,
   documents: async () => (await allDocuments<WorldDocument>()).map(({ id, name, pageCount, uploadedAt }) => ({ id, name, pageCount, uploadedAt })),
   uploadDocument: async (file: File) => {
     if (file.size > 20 * 1024 * 1024 || file.type !== 'application/pdf') throw new Error('Carica un PDF valido fino a 20 MB');
@@ -59,12 +60,17 @@ export const staticApi = {
   createGame: async (request: NewGameRequest) => {
     const values = createCampaignStates(request);
     const document = request.worldDocumentId ? await documentValue<WorldDocument>(request.worldDocumentId) : undefined;
-    for (const value of values) {
-      const balanced = await startingItems([value.inventory[0].name, value.inventory[1].name], document?.text || '');
-      value.inventory = balanced;
-      await saveGameValue(value);
+    try {
+      for (const value of values) {
+        const balanced = await startingItems([value.inventory[0].name, value.inventory[1].name], document?.text || '');
+        value.inventory = balanced;
+        await saveGameValue(value);
+      }
+      return await initialize(values[0]);
+    } catch (error) {
+      await Promise.all(values.map((value) => removeGameValue(value.id)));
+      throw error;
     }
-    return initialize(values[0]);
   },
   turn: async (id: string, choiceId: number) => {
     const current = await gameValue<GameState>(id);

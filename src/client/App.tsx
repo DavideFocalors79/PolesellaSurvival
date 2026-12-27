@@ -288,7 +288,9 @@ function SettingsContent({
   const [model, setModel] = useState(config?.model || 'gpt-4.1-mini');
   const [apiKey, setApiKey] = useState('');
   const [busy, setBusy] = useState(false);
+  const [verified, setVerified] = useState<boolean | null>(null);
   function changeProvider(value: AiConfigPublic['provider']) {
+    setVerified(null);
     setProvider(value);
     if (value === 'gemini') {
       setBaseUrl('https://generativelanguage.googleapis.com/v1beta');
@@ -301,11 +303,36 @@ function SettingsContent({
   async function save() {
     setBusy(true);
     try {
-      await api.saveConfig({ provider, baseUrl, model, apiKey: apiKey || '__KEEP__' });
+      const next = await api.saveConfig({ provider, baseUrl, model, apiKey: apiKey || '__KEEP__' });
       await refresh();
-      notify('Configurazione AI salvata');
       setApiKey('');
-    } catch (error) { notify((error as Error).message, true); } finally { setBusy(false); }
+      if (!next.configured) {
+        setVerified(null);
+        notify('Modalità narrativa locale attiva. Non servono chiave API o PDF.');
+        return;
+      }
+      await api.testAiConnection();
+      setVerified(true);
+      notify('Connessione AI verificata');
+    } catch (error) {
+      setVerified(false);
+      notify((error as Error).message, true);
+    } finally { setBusy(false); }
+  }
+  async function verify() {
+    await save();
+  }
+  async function useLocalMode() {
+    setBusy(true);
+    try {
+      await api.saveConfig({ apiKey: '' });
+      await refresh();
+      setApiKey('');
+      setVerified(null);
+      notify('Modalità narrativa locale attiva. Non servono chiave API o PDF.');
+    } catch (error) {
+      notify((error as Error).message, true);
+    } finally { setBusy(false); }
   }
   async function upload(file: File) {
     setBusy(true);
@@ -316,14 +343,18 @@ function SettingsContent({
     <div className="settings">
       <section className="settings-section">
         <div className="section-title"><span>01</span><div><h3>Motore narrativo</h3><p>La chiave è conservata solo nella memoria locale di questo browser.</p></div></div>
-        <div className={`connection-state ${config?.configured ? 'connected' : ''}`}><i />{config?.configured ? `AI connessa · ${config.keyHint}` : 'Modalità procedurale locale attiva'}</div>
+        <div className={`connection-state ${verified === true ? 'connected' : config?.configured ? 'pending' : ''}`}><i />{verified === true && config?.configured ? `Connessione verificata · ${config.keyHint}` : config?.configured ? `AI configurata, verifica richiesta · ${config.keyHint}` : 'Modalità procedurale locale attiva · nessun PDF necessario'}</div>
         <div className="form-grid">
           <label>Provider<select value={provider} onChange={(event) => changeProvider(event.target.value as AiConfigPublic['provider'])}><option value="openai">OpenAI</option><option value="gemini">Google Gemini</option><option value="compatible">API compatibile OpenAI</option></select></label>
-          <label>Modello<input value={model} onChange={(event) => setModel(event.target.value)} /></label>
-          <label className="full">URL base<input value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} /></label>
-          <label className="full">Chiave API<input type="password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder={config?.configured ? 'Lascia vuoto per mantenere la chiave attuale' : provider === 'gemini' ? 'AIza...' : 'sk-...'} /></label>
+          <label>Modello<input value={model} onChange={(event) => { setModel(event.target.value); setVerified(null); }} /></label>
+          <label className="full">URL base<input value={baseUrl} onChange={(event) => { setBaseUrl(event.target.value); setVerified(null); }} /></label>
+          <label className="full">Chiave API<input type="password" value={apiKey} onChange={(event) => { setApiKey(event.target.value); setVerified(null); }} placeholder={config?.configured ? 'Lascia vuoto per mantenere la chiave attuale' : provider === 'gemini' ? 'AIza...' : 'sk-...'} /></label>
         </div>
-        <button className="primary" disabled={busy || !model || !baseUrl} onClick={save}>Salva configurazione</button>
+        <div className="settings-actions">
+          <button className="primary" disabled={busy || !model || !baseUrl} onClick={save}>Salva e verifica</button>
+          {config?.configured && <button className="secondary" disabled={busy} onClick={verify}>Verifica connessione</button>}
+          {config?.configured && <button className="text-button danger" disabled={busy} onClick={useLocalMode}>Usa modalità locale</button>}
+        </div>
         <p className="field-note warning-note"><b>Avviso per GitHub Pages:</b> il codice viene eseguito nel browser. Usa una chiave personale non condivisa, revocabile e con un limite di spesa. Per Gemini puoi anche applicare restrizioni della chiave API nel Google AI Studio. La chiave non è protetta da un server: non pubblicarla nel repository.</p>
       </section>
       <section className="settings-section">
