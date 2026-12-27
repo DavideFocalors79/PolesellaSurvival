@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { compactTurnContext, normalizeTurnResult, startingItems, testAiConnection } from './narrator.ts';
+import { buildGoogleRequest, compactTurnContext, normalizeTurnResult, startingItems, testAiConnection } from './narrator.ts';
 import type { GameState } from '../../shared/types.ts';
 
 describe('AI turn response normalization', () => {
@@ -43,6 +43,14 @@ describe('AI turn response normalization', () => {
       } finally {
         vi.unstubAllGlobals();
       }
+  });
+
+  it('sends Gemma instructions as user content', () => {
+    const body = buildGoogleRequest('gemma-3-4b-it', 'Esegui una verifica tecnica', { check: true });
+    expect(body.systemInstruction).toBeUndefined();
+    expect(body.generationConfig.responseMimeType).toBeUndefined();
+    expect(body.contents[0].parts[0].text).toContain('Esegui una verifica tecnica');
+    expect(body.contents[0].parts[0].text).toContain('{"check":true}');
   });
 
   it('reports Gemini quota errors with actionable retry timing', async () => {

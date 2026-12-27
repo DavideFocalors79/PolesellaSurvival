@@ -374,15 +374,7 @@ async function ask(system: string, user: object): Promise<unknown> {
     }>(config, `${config.baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(config.apiKey)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: system }] },
-        contents: [{ role: 'user', parts: [{ text: JSON.stringify(user) }] }],
-        generationConfig: {
-          temperature: 0.65,
-          responseMimeType: 'application/json',
-          maxOutputTokens: 4_000
-        }
-      }),
+      body: JSON.stringify(buildGoogleRequest(model, system, user)),
     });
     if (!body.ok) throw new Error(body.data.error?.message || `Gemini: errore ${body.status}`);
     const content = body.data.candidates?.[0]?.content?.parts?.map((part) => part.text || '').join('');
@@ -406,6 +398,23 @@ async function ask(system: string, user: object): Promise<unknown> {
   if (!content) throw new Error('Risposta AI vuota');
   const fenced = content.match(/```(?:json)?\s*([\s\S]*?)```/i);
   return JSON.parse(fenced?.[1] || content);
+}
+
+export function buildGoogleRequest(model: string, system: string, user: object) {
+  const isGemma = model.toLowerCase().startsWith('gemma-');
+  const payload = JSON.stringify(user);
+  return {
+    ...(isGemma ? {} : { systemInstruction: { parts: [{ text: system }] } }),
+    contents: [{
+      role: 'user',
+      parts: [{ text: isGemma ? `${system}\n\nCONTESTO E STATO JSON:\n${payload}` : payload }]
+    }],
+    generationConfig: {
+      temperature: 0.65,
+      ...(isGemma ? {} : { responseMimeType: 'application/json' }),
+      maxOutputTokens: 4_000
+    }
+  };
 }
 
 async function providerJson<T>(config: LocalConfig, url: string, init: RequestInit): Promise<{ ok: boolean; status: number; data: T }> {
