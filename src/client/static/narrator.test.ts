@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { normalizeTurnResult, startingItems, testAiConnection } from './narrator.ts';
+import { compactTurnContext, normalizeTurnResult, startingItems, testAiConnection } from './narrator.ts';
+import type { GameState } from '../../shared/types.ts';
 
 describe('AI turn response normalization', () => {
   it('creates starting items locally without an extra provider request', async () => {
@@ -114,6 +115,49 @@ describe('AI turn response normalization', () => {
     expect(result.locations[0]).toMatchObject({ description: expect.any(String), condition: 'Stato non specificato' });
     expect(result.events[0]).toMatchObject({ text: 'Una barca si avvicina.', importance: 'minor', persistent: false });
     expect(result.facts).toEqual(['Il ponte è chiuso.']);
+  });
+
+  it('keeps each AI turn context small and relevant', () => {
+    const filler = 'Una lunga cronaca del delta che non è più necessaria al turno corrente.\n'.repeat(400);
+    const state = {
+      id: 'ada',
+      version: 1,
+      worldDocumentId: null,
+      playerName: 'Ada',
+      status: 'active',
+      turn: 9,
+      stats: { health: 90, hunger: 20, thirst: 10 },
+      inventory: [{ id: 'canoe', name: 'Canoa', description: 'Canoa', function: 'Navigare', quantity: 1, condition: 80, special: null, limitation: 'Fragile', consumable: false }],
+      location: 'Porto Sommerso',
+      summary: 'Ada deve lasciare il porto prima della piena.',
+      choices: [{ id: 1, title: 'Partire', description: 'Lascia il porto.', tone: 'cauto' }],
+      history: Array.from({ length: 8 }, (_, index) => ({
+        turn: index + 1,
+        choice: `Scelta ${index + 1}`,
+        narrative: filler,
+        consequences: `Conseguenza lunga numero ${index + 1}. `.repeat(20),
+        createdAt: new Date().toISOString()
+      })),
+      world: {
+        locations: [{ id: 'porto', name: 'Porto Sommerso', description: 'Un porto del delta.', condition: 'Piena in arrivo' }],
+        characters: [],
+        events: Array.from({ length: 50 }, (_, index) => ({ id: `event-${index}`, turn: index, text: `Evento ${index}: ${filler}`, importance: 'minor' as const, persistent: true })),
+        quests: [],
+        relationships: {},
+        facts: Array.from({ length: 50 }, (_, index) => `Fatto ${index}: ${filler}`)
+      },
+      deathCause: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    } satisfies GameState;
+    const context = compactTurnContext(state, `Introduzione\n\n${filler}Parto\n\nIl Porto Sommerso sta per allagarsi.`, [], 1);
+    const serialized = JSON.stringify(context);
+
+    expect(serialized.length).toBeLessThan(10_000);
+    expect(context.recentHistory).toHaveLength(2);
+    expect(context.recentEvents).toHaveLength(4);
+    expect(context.documentExcerpt).toContain('Porto Sommerso');
+    expect(serialized).not.toContain('Scelta 1');
   });
 
   it('normalizes nested text values and valid inventory proposals', () => {
