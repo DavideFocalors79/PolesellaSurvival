@@ -8,6 +8,12 @@ import { aiPublicConfig, narrateTurn, saveAiConfig, startingItems, testAiConnect
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 type WorldDocument = { id: string; name: string; text: string; pageCount: number; uploadedAt: string };
 
+export function isLikelyPdf(file: Pick<File, 'name' | 'type'>): boolean {
+  return file.type === 'application/pdf'
+    || file.type === 'application/x-pdf'
+    || file.name.trim().toLowerCase().endsWith('.pdf');
+}
+
 async function campaign(game: GameState): Promise<GameState[]> {
   const values = await allGames<GameState>();
   return game.campaignId ? values.filter((entry) => entry.campaignId === game.campaignId) : [game];
@@ -28,8 +34,12 @@ export const staticApi = {
   testAiConnection,
   documents: async () => (await allDocuments<WorldDocument>()).map(({ id, name, pageCount, uploadedAt }) => ({ id, name, pageCount, uploadedAt })),
   uploadDocument: async (file: File) => {
-    if (file.size > 20 * 1024 * 1024 || file.type !== 'application/pdf') throw new Error('Carica un PDF valido fino a 20 MB');
-    const pdf = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
+    if (file.size > 20 * 1024 * 1024) throw new Error('Il PDF supera il limite di 20 MB. Prova a ridurlo o a caricarne una copia più leggera.');
+    if (!isLikelyPdf(file)) throw new Error('Il file selezionato non è un PDF. Scegli il documento originale dal telefono, non una anteprima o uno screenshot.');
+    const buffer = await file.arrayBuffer();
+    const signature = new TextDecoder('latin1').decode(buffer.slice(0, 1024));
+    if (!signature.includes('%PDF-')) throw new Error('Il file ha estensione PDF ma non contiene un documento PDF valido.');
+    const pdf = await pdfjs.getDocument({ data: buffer }).promise;
     const pages: string[] = [];
     for (let index = 1; index <= pdf.numPages; index += 1) {
       const page = await pdf.getPage(index);
@@ -37,7 +47,7 @@ export const staticApi = {
       pages.push(content.items.map((item) => 'str' in item ? item.str : '').join(' '));
     }
     const text = pages.join('\n\n').slice(0, 500_000);
-    if (text.length < 20) throw new Error('Il PDF non contiene testo leggibile');
+    if (text.trim().length < 20) throw new Error('Il PDF non contiene testo selezionabile. Esporta una copia “con testo” o usa la modalità locale.');
     const value: WorldDocument = { id: crypto.randomUUID(), name: file.name, text, pageCount: pdf.numPages, uploadedAt: new Date().toISOString() };
     await saveDocumentValue(value);
     return { id: value.id, name: value.name, pageCount: value.pageCount };
