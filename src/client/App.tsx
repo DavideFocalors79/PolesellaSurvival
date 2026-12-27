@@ -288,6 +288,7 @@ function SettingsContent({
   const [model, setModel] = useState(config?.model || 'gpt-4.1-mini');
   const [apiKey, setApiKey] = useState('');
   const [busy, setBusy] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const [verified, setVerified] = useState<boolean | null>(null);
   function changeProvider(value: AiConfigPublic['provider']) {
     setVerified(null);
@@ -337,9 +338,9 @@ function SettingsContent({
     } finally { setBusy(false); }
   }
   async function upload(file: File) {
-    setBusy(true);
+    setUploading(true);
     try { await api.uploadDocument(file); await refresh(); notify('PDF indicizzato e pronto come fonte del mondo'); }
-    catch (error) { notify((error as Error).message, true); } finally { setBusy(false); }
+    catch (error) { notify((error as Error).message, true); } finally { setUploading(false); }
   }
   return (
     <div className="settings">
@@ -361,9 +362,14 @@ function SettingsContent({
       </section>
       <section className="settings-section">
         <div className="section-title"><span>02</span><div><h3>Contesto del mondo</h3><p>Il testo estratto dal PDF è inviato alla AI a ogni turno.</p></div></div>
-        <label className="drop-zone">
-          <input type="file" accept="application/pdf,.pdf" onChange={(event) => event.target.files?.[0] && upload(event.target.files[0])} />
-          <b>Carica il documento del mondo</b><span>PDF con testo selezionabile · massimo 20 MB</span>
+        <label className={`drop-zone ${uploading ? 'loading' : ''}`} aria-busy={uploading}>
+          <input disabled={busy || uploading} type="file" accept=".pdf,application/pdf,application/x-pdf" onChange={(event) => {
+            const input = event.currentTarget;
+            const file = input.files?.[0];
+            if (file) void upload(file);
+            input.value = '';
+          }} />
+          <b>{uploading ? 'Indicizzazione del PDF in corso…' : 'Carica il documento del mondo'}</b><span>{uploading ? 'Non chiudere questa finestra' : 'PDF con testo selezionabile · massimo 20 MB · tocca qui per scegliere il file'}</span>
         </label>
         <div className="document-list">{documents.map((document) => (
           <div key={document.id}><span className="pdf-icon">PDF</span><span><b>{document.name}</b><small>{document.pageCount} pagine · {new Date(document.uploadedAt).toLocaleDateString('it-IT')}</small></span><button className="text-button danger" onClick={async () => { await api.deleteDocument(document.id); await refresh(); }}>Rimuovi</button></div>
