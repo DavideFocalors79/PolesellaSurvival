@@ -32,6 +32,7 @@ const turnSchema = z.object({
 });
 
 type UnknownRecord = Record<string, unknown>;
+class ProviderResponseError extends Error {}
 
 function record(value: unknown): UnknownRecord {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as UnknownRecord : {};
@@ -255,7 +256,10 @@ async function ask(system: string, user: object): Promise<unknown> {
   if (!config.apiKey) throw new Error('AI_NOT_CONFIGURED');
   if (config.provider === 'gemini') {
     const model = config.model.replace(/^models\//, '');
-    const response = await providerFetch(config, `${config.baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(config.apiKey)}`, {
+    const body = await providerJson<{
+      error?: { message?: string };
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    }>(config, `${config.baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(config.apiKey)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -266,19 +270,14 @@ async function ask(system: string, user: object): Promise<unknown> {
           responseMimeType: 'application/json'
         }
       }),
-      signal: AbortSignal.timeout(90_000)
     });
-    const body = await response.json() as {
-      error?: { message?: string };
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    if (!response.ok) throw new Error(body.error?.message || `Gemini: errore ${response.status}`);
-    const content = body.candidates?.[0]?.content?.parts?.map((part) => part.text || '').join('');
+    if (!body.ok) throw new Error(body.data.error?.message || `Gemini: errore ${body.status}`);
+    const content = body.data.candidates?.[0]?.content?.parts?.map((part) => part.text || '').join('');
     if (!content) throw new Error('Gemini ha restituito una risposta vuota');
     const fenced = content.match(/```(?:json)?\s*([\s\S]*?)```/i);
     return JSON.parse(fenced?.[1] || content);
   }
-  const response = await providerFetch(config, `${config.baseUrl}/chat/completions`, {
+  const body = await providerJson<{ error?: { message?: string }; choices?: Array<{ message?: { content?: string } }> }>(config, `${config.baseUrl}/chat/completions`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${config.apiKey}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -287,25 +286,58 @@ async function ask(system: string, user: object): Promise<unknown> {
       response_format: { type: 'json_object' },
       messages: [{ role: 'system', content: system }, { role: 'user', content: JSON.stringify(user) }]
     }),
-    signal: AbortSignal.timeout(90_000)
   });
-  const body = await response.json() as { error?: { message?: string }; choices?: Array<{ message?: { content?: string } }> };
-  if (!response.ok) throw new Error(body.error?.message || `AI: errore ${response.status}`);
-  const content = body.choices?.[0]?.message?.content;
+  if (!body.ok) throw new Error(body.data.error?.message || `AI: errore ${body.status}`);
+  const content = body.data.choices?.[0]?.message?.content;
   if (!content) throw new Error('Risposta AI vuota');
   const fenced = content.match(/```(?:json)?\s*([\s\S]*?)```/i);
   return JSON.parse(fenced?.[1] || content);
 }
 
-async function providerFetch(config: LocalConfig, url: string, init: RequestInit): Promise<Response> {
-  try {
-    return await fetch(url, init);
-  } catch (error) {
-    if (error instanceof DOMException && error.name === 'TimeoutError') {
-      throw new Error(`Il provider ${config.provider} non ha risposto entro il tempo previsto.`);
+async function providerJson<T>(config: LocalConfig, url: string, init: RequestInit): Promise<{ ok: boolean; status: number; data: T }> {
+  let lastError: unknown;
+  const attempts = 2;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timeout = controller ? globalThis.setTimeout(() => controller.abort(), 120_000) : undefined;
+    try {
+      const response = await fetch(url, { ...init, signal: controller?.signal });
+      const transientStatus = response.status === 408 || response.status === 429 || response.status >= 500;
+      let data: T;
+      try {
+        data = await response.json() as T;
+      } catch (error) {
+        if (controller?.signal.aborted) throw error;
+        if (!response.ok) {
+          if (transientStatus) {
+            lastError = new Error(`errore temporaneo HTTP ${response.status}`);
+            if (attempt < attempts) {
+              await new Promise((resolve) => globalThis.setTimeout(resolve, attempt * 750));
+              continue;
+            }
+          }
+          return { ok: false, status: response.status, data: {} as T };
+        }
+        throw new ProviderResponseError('Il provider ha restituito una risposta 200 non JSON. Verifica il modello configurato.');
+      }
+      if (!transientStatus) return { ok: response.ok, status: response.status, data };
+      lastError = new Error(`errore temporaneo HTTP ${response.status}`);
+      if (attempt < attempts) await new Promise((resolve) => globalThis.setTimeout(resolve, attempt * 750));
+    } catch (error) {
+      if (error instanceof ProviderResponseError) throw error;
+      lastError = error;
+      if (controller?.signal.aborted) {
+        if (attempt === attempts) throw new Error(`Il provider ${config.provider} non ha risposto entro 120 secondi. Riprova o passa alla modalità locale.`);
+      }
+      if (attempt < attempts) {
+        await new Promise((resolve) => globalThis.setTimeout(resolve, attempt * 750));
+      }
+    } finally {
+      if (timeout !== undefined) globalThis.clearTimeout(timeout);
     }
-    throw new Error(`Impossibile contattare il provider ${config.provider}. Verifica chiave, modello, URL base e le autorizzazioni CORS oppure attiva la modalità locale.`);
   }
+  const detail = lastError instanceof Error && lastError.message ? ` (${lastError.message})` : '';
+  throw new Error(`Impossibile contattare il provider ${config.provider} dopo due tentativi${detail}. Verifica chiave, modello, URL base e CORS oppure attiva la modalità locale.`);
 }
 
 export async function testAiConnection(): Promise<void> {
@@ -320,9 +352,8 @@ export async function testAiConnection(): Promise<void> {
   }
 }
 
-export async function startingItems(names: [string, string], world: string): Promise<[InventoryItem, InventoryItem]> {
-  const config = localConfig();
-  if (!config.apiKey) return names.map((name, index) => ({
+export async function startingItems(names: [string, string], _world: string): Promise<[InventoryItem, InventoryItem]> {
+  return names.map((name, index) => ({
     id: `starting-${index + 1}-${crypto.randomUUID().slice(0, 8)}`,
     name: name.slice(0, 80),
     description: `Oggetto iniziale: ${name}.`,
@@ -333,31 +364,12 @@ export async function startingItems(names: [string, string], world: string): Pro
     limitation: 'Soggetto a contesto, usura e buon senso; non garantisce il successo.',
     consumable: /(cibo|mela|acqua|benda|medicina)/i.test(name)
   })) as [InventoryItem, InventoryItem];
-  const result = await ask(
-    'Bilancia due oggetti richiesti liberamente per un RPG. Nega onnipotenza e risorse infinite. JSON: {"items":[]} con id,name,description,function,quantity,condition,special,limitation,consumable. IMPORTANTE: quantity e condition devono essere numeri JSON senza virgolette, non stringhe.',
-    { names, worldContext: world.slice(0, 40_000) }
-  );
-  const proposed = list(record(result).items);
-  const normalized = Array.from({ length: 2 }, (_, index) => {
-    const candidate = normalizeItem(proposed[index]);
-    return candidate ?? normalizeItem({
-      name: names[index],
-      description: `Oggetto iniziale: ${names[index]}.`,
-      function: 'Da usare in modo creativo durante la sopravvivenza.',
-      quantity: 1,
-      condition: 100,
-      special: null,
-      limitation: 'Soggetto a contesto, usura e buon senso.',
-      consumable: false
-    });
-  });
-  const parsed = z.object({ items: z.array(item).length(2) }).safeParse({ items: normalized });
-  if (!parsed.success) throw new Error('L’AI non ha restituito due oggetti iniziali validi. Riprova o usa la modalità locale.');
-  return parsed.data.items.map((value, index) => ({ ...value, id: value.id || `starting-${index + 1}` })) as [InventoryItem, InventoryItem];
 }
 
 export async function narrateTurn(state: GameState, worldDocument: string, companions: GameState[], selectedChoice: number | null): Promise<AiTurnResult> {
   if (!localConfig().apiKey) return fallbackTurn(state, selectedChoice);
+  const config = localConfig();
+  const worldLimit = config.provider === 'gemini' ? 24_000 : 40_000;
   const result = await ask(
     `Sei il game master di una campagna a turni con più protagonisti su uno stesso mondo.
 Il personaggio attuale deve avere una storia locale distinta e può incontrare conseguenze delle azioni degli altri protagonisti.
@@ -377,7 +389,7 @@ Ogni choice deve avere sempre title, description e tone come stringhe. Ogni loca
 Tutti i delta, quantity, condition, attitude e id di scelta devono essere numeri JSON senza virgolette. Se un elenco è vuoto usa [].
 Le modifiche saranno validate dal motore; non scrivere direttamente nel database.`,
     {
-      worldDocument: worldDocument.slice(0, 80_000),
+      worldDocument: worldDocument.slice(0, worldLimit),
       currentCharacter: state.playerName,
       selectedChoice,
       selectedChoiceDetails: state.choices.find((choice) => choice.id === selectedChoice),

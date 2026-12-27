@@ -1,7 +1,24 @@
-import { describe, expect, it } from 'vitest';
-import { normalizeTurnResult } from './narrator.ts';
+import { describe, expect, it, vi } from 'vitest';
+import { normalizeTurnResult, startingItems } from './narrator.ts';
 
 describe('AI turn response normalization', () => {
+  it('creates starting items locally without an extra provider request', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('localStorage', {
+      getItem: () => JSON.stringify({ apiKey: 'test-key', provider: 'gemini', model: 'gemini-2.5-flash' }),
+      setItem: vi.fn()
+    });
+    try {
+      const items = await startingItems(['Bussola', 'Vecchio computer'], '');
+      expect(items.map((item) => item.name)).toEqual(['Bussola', 'Vecchio computer']);
+      expect(items.every((item) => item.quantity === 1 && item.condition === 100)).toBe(true);
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('fills omitted choice and world metadata without rejecting the narrative', () => {
     const result = normalizeTurnResult({
       narrative: 'Una scena abbastanza lunga da permettere al protagonista di prendere una decisione.',
