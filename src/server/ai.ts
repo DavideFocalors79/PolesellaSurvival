@@ -7,8 +7,8 @@ const itemSchema = z.object({
   name: z.string().min(1).max(80),
   description: z.string().max(500),
   function: z.string().max(300),
-  quantity: z.number().int().min(1).max(20),
-  condition: z.number().min(0).max(100),
+  quantity: z.coerce.number().int().min(1).max(20),
+  condition: z.coerce.number().min(0).max(100),
   special: z.string().max(300).nullable(),
   limitation: z.string().max(300).nullable(),
   consumable: z.boolean(),
@@ -25,11 +25,11 @@ const characterSchema = z.object({
   name: z.string().max(100),
   description: z.string().max(500),
   status: z.enum(['alive', 'dead', 'missing', 'unknown']),
-  attitude: z.number().min(-100).max(100),
+  attitude: z.coerce.number().min(-100).max(100),
   notes: z.string().max(500)
 });
 const choiceSchema = z.object({
-  id: z.number().int(),
+  id: z.coerce.number().int(),
   title: z.string().min(2).max(80),
   description: z.string().min(10).max(280),
   tone: z.string().max(40)
@@ -39,9 +39,9 @@ const turnSchema = z.object({
   consequences: z.string().max(2000),
   summary: z.string().min(20).max(1500),
   choices: z.array(choiceSchema).length(4),
-  healthDelta: z.number().min(-50).max(40),
-  hungerDelta: z.number().min(-30).max(50),
-  thirstDelta: z.number().min(-40).max(60),
+  healthDelta: z.coerce.number().min(-50).max(40),
+  hungerDelta: z.coerce.number().min(-30).max(50),
+  thirstDelta: z.coerce.number().min(-40).max(60),
   inventory: z.array(itemSchema).max(12),
   location: z.string().min(2).max(100),
   locations: z.array(locationSchema).max(8),
@@ -57,7 +57,7 @@ const turnSchema = z.object({
     objective: z.string().max(500),
     status: z.enum(['active', 'completed', 'failed', 'abandoned'])
   })).max(8),
-  relationships: z.record(z.string(), z.number().min(-100).max(100)),
+  relationships: z.record(z.string(), z.coerce.number().min(-100).max(100)),
   facts: z.array(z.string().max(300)).max(10)
 });
 

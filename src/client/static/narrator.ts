@@ -12,22 +12,22 @@ type LocalConfig = {
 
 const item = z.object({
   id: z.string(), name: z.string().min(1).max(80), description: z.string().max(500),
-  function: z.string().max(300), quantity: z.number().int().min(1).max(20),
-  condition: z.number().min(0).max(100), special: z.string().max(300).nullable(),
+  function: z.string().max(300), quantity: z.coerce.number().int().min(1).max(20),
+  condition: z.coerce.number().min(0).max(100), special: z.string().max(300).nullable(),
   limitation: z.string().max(300).nullable(), consumable: z.boolean()
 });
 const turnSchema = z.object({
   narrative: z.string().min(80).max(5000), consequences: z.string().max(2000),
   summary: z.string().min(20).max(1500),
-  choices: z.array(z.object({ id: z.number().int(), title: z.string().max(80), description: z.string().max(280), tone: z.string().max(40) })).length(4),
-  healthDelta: z.number().min(-50).max(40), hungerDelta: z.number().min(-30).max(50), thirstDelta: z.number().min(-40).max(60),
+  choices: z.array(z.object({ id: z.coerce.number().int(), title: z.string().max(80), description: z.string().max(280), tone: z.string().max(40) })).length(4),
+  healthDelta: z.coerce.number().min(-50).max(40), hungerDelta: z.coerce.number().min(-30).max(50), thirstDelta: z.coerce.number().min(-40).max(60),
   inventory: z.array(item.extend({ action: z.enum(['add', 'remove', 'update']) })).max(12),
   location: z.string().max(100),
   locations: z.array(z.object({ id: z.string(), name: z.string(), description: z.string(), condition: z.string() })).max(8),
-  characters: z.array(z.object({ id: z.string(), name: z.string(), description: z.string(), status: z.enum(['alive', 'dead', 'missing', 'unknown']), attitude: z.number(), notes: z.string() })).max(10),
+  characters: z.array(z.object({ id: z.string(), name: z.string(), description: z.string(), status: z.enum(['alive', 'dead', 'missing', 'unknown']), attitude: z.coerce.number(), notes: z.string() })).max(10),
   events: z.array(z.object({ text: z.string(), importance: z.enum(['minor', 'important', 'critical']), persistent: z.boolean() })).max(8),
   quests: z.array(z.object({ id: z.string(), title: z.string(), objective: z.string(), status: z.enum(['active', 'completed', 'failed', 'abandoned']) })).max(8),
-  relationships: z.record(z.string(), z.number().min(-100).max(100)),
+  relationships: z.record(z.string(), z.coerce.number().min(-100).max(100)),
   facts: z.array(z.string()).max(10)
 });
 
@@ -124,7 +124,7 @@ export async function startingItems(names: [string, string], world: string): Pro
     consumable: /(cibo|mela|acqua|benda|medicina)/i.test(name)
   })) as [InventoryItem, InventoryItem];
   const result = await ask(
-    'Bilancia due oggetti richiesti liberamente per un RPG. Nega onnipotenza e risorse infinite. JSON: {"items":[]} con id,name,description,function,quantity,condition,special,limitation,consumable.',
+    'Bilancia due oggetti richiesti liberamente per un RPG. Nega onnipotenza e risorse infinite. JSON: {"items":[]} con id,name,description,function,quantity,condition,special,limitation,consumable. IMPORTANTE: quantity e condition devono essere numeri JSON senza virgolette, non stringhe.',
     { names, worldContext: world.slice(0, 40_000) }
   );
   const parsed = z.object({ items: z.array(item).length(2) }).parse(result);
@@ -137,7 +137,7 @@ export async function narrateTurn(state: GameState, worldDocument: string, compa
     `Sei il game master di una campagna a turni con più protagonisti su uno stesso mondo.
 Il personaggio attuale deve avere una storia locale distinta e può incontrare conseguenze delle azioni degli altri protagonisti.
 Non imporre missioni obbligatorie e non resuscitare personaggi morti. Rispetta il PDF.
-Restituisci JSON: narrative,consequences,summary,choices[4],healthDelta,hungerDelta,thirstDelta,inventory(action add/remove/update),location,locations,characters,events,quests,relationships,facts.
+Restituisci JSON: narrative,consequences,summary,choices[4],healthDelta,hungerDelta,thirstDelta,inventory(action add/remove/update),location,locations,characters,events,quests,relationships,facts. Tutti i delta, quantity, condition, attitude e id di scelta devono essere numeri JSON senza virgolette.
 Le modifiche saranno validate dal motore; non scrivere direttamente nel database.`,
     {
       worldDocument: worldDocument.slice(0, 80_000),
