@@ -1,0 +1,210 @@
+import { describe, expect, it } from 'vitest';
+import { normalizeTurnResult } from './narrator.ts';
+
+describe('AI turn response normalization', () => {
+  it('fills omitted choice and world metadata without rejecting the narrative', () => {
+    const result = normalizeTurnResult({
+      narrative: 'Una scena abbastanza lunga da permettere al protagonista di prendere una decisione.',
+      summary: 'La scena continua.',
+      consequences: 'Il tempo passa.',
+      choices: [{ id: 1, title: 'Avanza' }, {}, {}, {}],
+      healthDelta: 0,
+      hungerDelta: 1,
+      thirstDelta: 2,
+      inventory: [],
+      location: 'Argine',
+      locations: [{ id: 'argine', name: 'Argine' }],
+      characters: [],
+      events: [{ description: 'Una barca si avvicina.', importance: 'unknown' }],
+      quests: [],
+      relationships: {},
+      facts: [{ text: 'Il ponte è chiuso.' }]
+    }) as {
+      choices: Array<Record<string, unknown>>;
+      locations: Array<Record<string, unknown>>;
+      events: Array<Record<string, unknown>>;
+      facts: string[];
+    };
+
+    expect(result.choices).toHaveLength(4);
+    expect(result.choices[0]).toMatchObject({ title: 'Avanza', description: expect.any(String), tone: 'neutro' });
+    expect(result.locations[0]).toMatchObject({ description: expect.any(String), condition: 'Stato non specificato' });
+    expect(result.events[0]).toMatchObject({ text: 'Una barca si avvicina.', importance: 'minor', persistent: false });
+    expect(result.facts).toEqual(['Il ponte è chiuso.']);
+  });
+
+  it('normalizes nested text values and valid inventory proposals', () => {
+    const result = normalizeTurnResult({
+      choices: [{ title: { text: 'Esplora' }, description: { text: 'Vai verso il segnale.' }, tone: { value: 'curioso' } }],
+      inventory: [{ action: 'add', name: { text: 'Torcia' } }],
+      relationships: { Mara: '5' },
+      facts: []
+    }) as { choices: Array<Record<string, unknown>>; inventory: unknown[]; relationships: Record<string, number> };
+
+    expect(result.choices[0]).toMatchObject({ title: 'Esplora', description: 'Vai verso il segnale.', tone: 'curioso' });
+    expect(result.inventory).toEqual([
+      expect.objectContaining({ action: 'add', name: 'Torcia', quantity: 1, condition: 100 })
+    ]);
+    expect(result.relationships.Mara).toBe(5);
+  });
+
+  it('clamps out-of-range values and keeps inventory mutations by reference', () => {
+    const current = {
+      id: 'canteen', name: 'Borraccia', description: 'Acqua', function: 'Bere',
+      quantity: 2, condition: 80, special: null, limitation: 'Va riempita', consumable: true
+    };
+    const result = normalizeTurnResult({
+      narrative: '   ',
+      summary: 'x',
+      healthDelta: 100,
+      inventory: [{ action: 'remove', id: 'canteen', quantity: 99 }],
+      locations: [{ id: '', name: 'Argine' }],
+      relationships: { Mara: 500 }
+    }, [current]) as {
+      narrative: string;
+      summary: string;
+      healthDelta: number;
+      inventory: Array<Record<string, unknown>>;
+      locations: Array<Record<string, unknown>>;
+      relationships: Record<string, number>;
+    };
+
+    expect(result.narrative.length).toBeGreaterThanOrEqual(20);
+    expect(result.summary.length).toBeGreaterThanOrEqual(10);
+    expect(result.healthDelta).toBe(40);
+    expect(result.inventory[0]).toMatchObject({ action: 'remove', id: 'canteen', name: 'Borraccia', quantity: 20 });
+    expect(result.locations[0].id).toEqual(expect.any(String));
+    expect(result.locations[0].id).not.toBe('');
+    expect(result.relationships.Mara).toBe(100);
+  });
+
+  it('preserves known world metadata when an update only includes an id', () => {
+    const world = {
+      locations: [{ id: 'campanile', name: 'Campanile', description: 'Torre antica.', condition: 'Stabile' }],
+      characters: [{ id: 'mara', name: 'Mara', description: 'Esploratrice.', status: 'alive' as const, attitude: 40, notes: 'Fiducia alta.' }],
+      events: [],
+      quests: [{ id: 'ponte', title: 'Il ponte', objective: 'Ripararlo.', status: 'completed' as const }],
+      relationships: {},
+      facts: []
+    };
+    const result = normalizeTurnResult({
+      locations: [{ id: 'campanile' }],
+      characters: [{ id: 'mara' }],
+      quests: [{ id: 'ponte' }]
+    }, [], world) as {
+      locations: Array<Record<string, unknown>>;
+      characters: Array<Record<string, unknown>>;
+      quests: Array<Record<string, unknown>>;
+    };
+
+    expect(result.locations[0]).toMatchObject({ name: 'Campanile', condition: 'Stabile' });
+    expect(result.characters[0]).toMatchObject({ name: 'Mara', status: 'alive', attitude: 40 });
+    expect(result.quests[0]).toMatchObject({ title: 'Il ponte', status: 'completed' });
+  });
+
+  it('ignores null and array enum values in partial updates', () => {
+    const current = {
+      id: 'canteen', name: 'Borraccia', description: 'Acqua', function: 'Bere',
+      quantity: 3, condition: 80, special: null, limitation: 'Va riempita', consumable: true
+    };
+    const world = {
+      locations: [],
+      characters: [{ id: 'mara', name: 'Mara', description: 'Esploratrice.', status: 'alive' as const, attitude: 40, notes: '' }],
+      events: [],
+      quests: [],
+      relationships: {},
+      facts: []
+    };
+    const result = normalizeTurnResult({
+      inventory: [{ action: ['update'], id: 'canteen', quantity: null }, { action: 'update', id: 'canteen', quantity: null }],
+      characters: [{ id: 'mara', status: null }]
+    }, [current], world) as {
+      inventory: Array<Record<string, unknown>>;
+      characters: Array<Record<string, unknown>>;
+    };
+
+    expect(result.inventory).toHaveLength(1);
+    expect(result.inventory[0]).toMatchObject({ quantity: 3, condition: 80 });
+    expect(result.characters[0]).toMatchObject({ status: 'alive' });
+  });
+
+  it('preserves location and relationships while defaulting change quantities', () => {
+    const current = {
+      id: 'canteen', name: 'Borraccia', description: 'Acqua', function: 'Bere',
+      quantity: 5, condition: 80, special: null, limitation: 'Va riempita', consumable: false
+    };
+    const world = {
+      locations: [], characters: [], events: [], quests: [],
+      relationships: { Mara: 60 }, facts: []
+    };
+    const result = normalizeTurnResult({
+      location: null,
+      inventory: [
+        { action: 'remove', id: 'canteen', quantity: null },
+        { action: 'add', id: 'canteen' }
+      ],
+      relationships: { Mara: null, Luca: {} }
+    }, [current], world, 'Porto Sommerso') as {
+      location: string;
+      inventory: Array<Record<string, unknown>>;
+      relationships: Record<string, number>;
+    };
+
+    expect(result.location).toBe('Porto Sommerso');
+    expect(result.inventory.map((entry) => entry.quantity)).toEqual([1, 1]);
+    expect(result.inventory.every((entry) => entry.consumable === false)).toBe(true);
+    expect(result.relationships).toEqual({ Mara: 60 });
+  });
+
+  it('rejects coercive numbers and resolves nested ids before merging state', () => {
+    const current = {
+      id: 'canteen', name: 'Borraccia', description: 'Acqua', function: 'Bere',
+      quantity: 5, condition: 80, special: null, limitation: 'Va riempita', consumable: true
+    };
+    const world = {
+      locations: [],
+      characters: [{ id: 'mara', name: 'Mara', description: 'Esploratrice.', status: 'alive' as const, attitude: 50, notes: 'Conosciuta' }],
+      events: [],
+      quests: [],
+      relationships: {},
+      facts: []
+    };
+    const result = normalizeTurnResult({
+      inventory: [{ action: 'update', id: { text: 'canteen' }, quantity: [], condition: false }],
+      characters: [{ id: { text: 'mara' }, attitude: [] }],
+      quests: [{ id: 'phantom' }],
+      relationships: { '   ': 12 }
+    }, [current], world) as {
+      inventory: Array<Record<string, unknown>>;
+      characters: Array<Record<string, unknown>>;
+      quests: unknown[];
+      relationships: Record<string, number>;
+    };
+
+    expect(result.inventory[0]).toMatchObject({ id: 'canteen', name: 'Borraccia', quantity: 5, condition: 80 });
+    expect(result.characters[0]).toMatchObject({ id: 'mara', name: 'Mara', status: 'alive', attitude: 50 });
+    expect(result.quests).toEqual([]);
+    expect(result.relationships).toEqual({});
+  });
+
+  it('preserves item metadata from malformed partial updates', () => {
+    const current = {
+      id: 'canteen', name: 'Borraccia', description: 'Contiene acqua pulita.', function: 'Bere durante il viaggio.',
+      quantity: 5, condition: 80, special: 'Isolata', limitation: 'Va riempita.', consumable: false
+    };
+    const result = normalizeTurnResult({
+      inventory: [{
+        action: 'update', id: 'canteen', description: [], function: { invalid: true },
+        special: [], limitation: []
+      }]
+    }, [current]) as { inventory: Array<Record<string, unknown>> };
+
+    expect(result.inventory[0]).toMatchObject({
+      name: 'Borraccia',
+      description: 'Contiene acqua pulita.',
+      function: 'Bere durante il viaggio.',
+      special: 'Isolata',
+      limitation: 'Va riempita.'
+    });
+  });
+});
