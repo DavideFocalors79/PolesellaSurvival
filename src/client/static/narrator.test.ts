@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { normalizeTurnResult, startingItems } from './narrator.ts';
+import { normalizeTurnResult, startingItems, testAiConnection } from './narrator.ts';
 
 describe('AI turn response normalization', () => {
   it('creates starting items locally without an extra provider request', async () => {
@@ -14,6 +14,72 @@ describe('AI turn response normalization', () => {
       expect(items.map((item) => item.name)).toEqual(['Bussola', 'Vecchio computer']);
       expect(items.every((item) => item.quantity === 1 && item.condition === 100)).toBe(true);
       expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('verifies Gemini metadata without generating content', async () => {
+      const fetchMock = vi.fn().mockResolvedValue(new Response(
+        JSON.stringify({ name: 'models/gemini-2.5-flash' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      ));
+      vi.stubGlobal('fetch', fetchMock);
+      vi.stubGlobal('localStorage', {
+        getItem: () => JSON.stringify({
+          apiKey: 'test-key',
+          provider: 'gemini',
+          model: 'gemini-2.5-flash',
+          baseUrl: 'https://generativelanguage.googleapis.com/v1beta'
+        }),
+        setItem: vi.fn()
+      });
+      try {
+        await testAiConnection();
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(fetchMock.mock.calls[0][0]).toContain('/models/gemini-2.5-flash?key=test-key');
+        expect(fetchMock.mock.calls[0][1]?.method).toBe('GET');
+      } finally {
+        vi.unstubAllGlobals();
+      }
+  });
+
+  it('reports Gemini quota errors with actionable retry timing', async () => {
+      const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(new Response(
+        JSON.stringify({ error: { message: 'RESOURCE_EXHAUSTED. Please retry in 1s.' } }),
+        { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '1' } }
+      )));
+      vi.stubGlobal('fetch', fetchMock);
+      vi.stubGlobal('localStorage', {
+        getItem: () => JSON.stringify({ apiKey: 'test-key', provider: 'gemini', model: 'gemini-2.5-flash' }),
+        setItem: vi.fn()
+      });
+      try {
+        await expect(testAiConnection()).rejects.toThrow(/limite di richieste.*tra 1 secondi/i);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+  });
+
+  it('reports long OpenAI rate-limit durations without retrying early', async () => {
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(new Response(
+      JSON.stringify({ error: { message: 'Rate limit exceeded. Please try again in 6m0.5s.' } }),
+      { status: 429, headers: { 'Content-Type': 'application/json' } }
+    )));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('localStorage', {
+      getItem: () => JSON.stringify({
+        apiKey: 'test-key',
+        provider: 'openai',
+        model: 'gpt-test',
+        baseUrl: 'https://api.openai.com/v1'
+      }),
+      setItem: vi.fn()
+    });
+    try {
+      await expect(testAiConnection()).rejects.toThrow(/OpenAI.*361 secondi/i);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
     } finally {
       vi.unstubAllGlobals();
     }

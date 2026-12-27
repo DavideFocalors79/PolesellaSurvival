@@ -33,6 +33,14 @@ const turnSchema = z.object({
 
 type UnknownRecord = Record<string, unknown>;
 class ProviderResponseError extends Error {}
+class ProviderRateLimitError extends Error {
+  readonly retryAfterSeconds: number;
+
+  constructor(message: string, retryAfterSeconds: number) {
+    super(message);
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
 
 function record(value: unknown): UnknownRecord {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as UnknownRecord : {};
@@ -303,6 +311,7 @@ async function providerJson<T>(config: LocalConfig, url: string, init: RequestIn
     try {
       const response = await fetch(url, { ...init, signal: controller?.signal });
       const transientStatus = response.status === 408 || response.status === 429 || response.status >= 500;
+      const retryAfterSeconds = parseRetryAfter(response.headers.get('Retry-After'));
       let data: T;
       try {
         data = await response.json() as T;
@@ -312,7 +321,7 @@ async function providerJson<T>(config: LocalConfig, url: string, init: RequestIn
           if (transientStatus) {
             lastError = new Error(`errore temporaneo HTTP ${response.status}`);
             if (attempt < attempts) {
-              await new Promise((resolve) => globalThis.setTimeout(resolve, attempt * 750));
+              await waitBeforeRetry(response.status, retryAfterSeconds);
               continue;
             }
           }
@@ -321,9 +330,22 @@ async function providerJson<T>(config: LocalConfig, url: string, init: RequestIn
         throw new ProviderResponseError('Il provider ha restituito una risposta 200 non JSON. Verifica il modello configurato.');
       }
       if (!transientStatus) return { ok: response.ok, status: response.status, data };
+      if (response.status === 429) {
+        const message = (data as { error?: { message?: string } }).error?.message || '';
+        const suggestedWait = retryAfterSeconds ?? parseRetryAfterMessage(message) ?? 30;
+        throw new ProviderRateLimitError(message || 'Limite temporaneo Gemini raggiunto.', suggestedWait);
+      }
       lastError = new Error(`errore temporaneo HTTP ${response.status}`);
-      if (attempt < attempts) await new Promise((resolve) => globalThis.setTimeout(resolve, attempt * 750));
+      if (attempt < attempts) await waitBeforeRetry(response.status, retryAfterSeconds);
     } catch (error) {
+      if (error instanceof ProviderRateLimitError) {
+        const provider = config.provider === 'gemini' ? 'Gemini' : config.provider === 'openai' ? 'OpenAI' : 'Il provider configurato';
+        if (attempt === attempts || error.retryAfterSeconds > 60) {
+          throw new Error(`${provider} ha raggiunto il limite di richieste. Riprova tra ${Math.max(1, Math.ceil(error.retryAfterSeconds))} secondi, verifica la quota del progetto oppure usa la modalità locale.`);
+        }
+        await waitBeforeRetry(429, error.retryAfterSeconds);
+        continue;
+      }
       if (error instanceof ProviderResponseError) throw error;
       lastError = error;
       if (controller?.signal.aborted) {
@@ -340,9 +362,50 @@ async function providerJson<T>(config: LocalConfig, url: string, init: RequestIn
   throw new Error(`Impossibile contattare il provider ${config.provider} dopo due tentativi${detail}. Verifica chiave, modello, URL base e CORS oppure attiva la modalità locale.`);
 }
 
+function parseRetryAfter(value: string | null): number | undefined {
+  if (!value) return undefined;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds;
+  const timestamp = Date.parse(value);
+  if (Number.isNaN(timestamp)) return undefined;
+  return Math.max(0, (timestamp - Date.now()) / 1000);
+}
+
+function parseRetryAfterMessage(message: string): number | undefined {
+  const match = message.match(/(?:retry|try again) in\s+((?:[0-9.]+\s*[hms]\s*)+)/i)
+    || message.match(/attendere\s+([0-9.]+)\s*s/i);
+  if (!match) return undefined;
+  const duration = match[1];
+  const units = [...duration.matchAll(/([0-9.]+)\s*([hms])?/gi)];
+  if (units.length === 0) return undefined;
+  const seconds = units.reduce((total, unit) => {
+    const value = Number(unit[1]);
+    const multiplier = unit[2]?.toLowerCase() === 'h' ? 3600 : unit[2]?.toLowerCase() === 'm' ? 60 : 1;
+    return total + value * multiplier;
+  }, 0);
+  return Number.isFinite(seconds) ? Math.max(1, seconds) : undefined;
+}
+
+async function waitBeforeRetry(status: number, suggestedWait?: number): Promise<void> {
+  const delay = status === 429 ? Math.max(1, suggestedWait ?? 30) * 1000 : 750;
+  await new Promise((resolve) => globalThis.setTimeout(resolve, delay));
+}
+
 export async function testAiConnection(): Promise<void> {
   const config = localConfig();
   if (!config.apiKey) throw new Error('Inserisci prima una chiave API');
+  if (config.provider === 'gemini') {
+    const model = config.model.replace(/^models\//, '');
+    const response = await providerJson<{ name?: string; error?: { message?: string } }>(
+      config,
+      `${config.baseUrl}/models/${encodeURIComponent(model)}?key=${encodeURIComponent(config.apiKey)}`,
+      { method: 'GET' }
+    );
+    if (!response.ok || !response.data.name) {
+      throw new Error(response.data.error?.message || `Modello Gemini non disponibile (errore ${response.status}).`);
+    }
+    return;
+  }
   const result = await ask(
     'Esegui una verifica tecnica. Rispondi esclusivamente con JSON valido: {"ok":true}',
     { check: true }
