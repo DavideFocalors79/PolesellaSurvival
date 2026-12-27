@@ -363,7 +363,7 @@ export function saveAiConfig(input: Partial<LocalConfig> & { apiKey?: string }):
   return aiPublicConfig();
 }
 
-async function ask(system: string, user: object): Promise<unknown> {
+async function ask(system: string, user: object, maxOutputTokens = 4_000): Promise<unknown> {
   const config = localConfig();
   if (!config.apiKey) throw new Error('AI_NOT_CONFIGURED');
   if (config.provider === 'gemini') {
@@ -374,7 +374,7 @@ async function ask(system: string, user: object): Promise<unknown> {
     }>(config, `${config.baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(config.apiKey)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(buildGoogleRequest(model, system, user)),
+      body: JSON.stringify(buildGoogleRequest(model, system, user, maxOutputTokens)),
     });
     if (!body.ok) throw new Error(body.data.error?.message || `Gemini: errore ${body.status}`);
     const content = body.data.candidates?.[0]?.content?.parts?.map((part) => part.text || '').join('');
@@ -388,7 +388,7 @@ async function ask(system: string, user: object): Promise<unknown> {
     body: JSON.stringify({
       model: config.model,
       temperature: 0.65,
-      max_tokens: 4_000,
+      max_tokens: maxOutputTokens,
       response_format: { type: 'json_object' },
       messages: [{ role: 'system', content: system }, { role: 'user', content: JSON.stringify(user) }]
     }),
@@ -400,7 +400,7 @@ async function ask(system: string, user: object): Promise<unknown> {
   return JSON.parse(fenced?.[1] || content);
 }
 
-export function buildGoogleRequest(model: string, system: string, user: object) {
+export function buildGoogleRequest(model: string, system: string, user: object, maxOutputTokens = 4_000) {
   const isGemma = model.toLowerCase().startsWith('gemma-');
   const payload = JSON.stringify(user);
   return {
@@ -412,7 +412,7 @@ export function buildGoogleRequest(model: string, system: string, user: object) 
     generationConfig: {
       temperature: 0.65,
       ...(isGemma ? {} : { responseMimeType: 'application/json' }),
-      maxOutputTokens: 4_000
+      maxOutputTokens
     }
   };
 }
@@ -560,6 +560,16 @@ export async function testAiConnection(): Promise<string> {
       throw new Error(`Modello “${config.model}” non trovato nel catalogo. Usa l’ID API restituito da AI Studio, ad esempio un ID gemma-…; puoi copiare il nome mostrato e l’app lo risolve automaticamente.`);
     }
     saveAiConfig({ model: canonical });
+    if (canonical.toLowerCase().startsWith('gemma-')) {
+      const result = await ask(
+        'Verifica tecnica. Rispondi esclusivamente con JSON valido: {"ok":true}',
+        { check: true },
+        64
+      );
+      if (typeof result !== 'object' || result === null || !('ok' in result) || result.ok !== true) {
+        throw new Error('Il modello Gemma ha risposto, ma non è in grado di restituire il JSON richiesto.');
+      }
+    }
     return canonical;
   }
   const result = await ask(

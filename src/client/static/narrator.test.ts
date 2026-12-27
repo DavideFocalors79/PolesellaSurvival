@@ -56,22 +56,29 @@ describe('AI turn response normalization', () => {
           displayName: 'Gemma 4 26B',
           supportedGenerationMethods: ['generateContent']
         }]
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        candidates: [{ content: { parts: [{ text: '{"ok":true}' }] } }]
       }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
-    const setItem = vi.fn();
+    let storedConfig = JSON.stringify({
+      apiKey: 'test-key',
+      provider: 'gemini',
+      model: 'Gemma 4 26B',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta'
+    });
+    const setItem = vi.fn((_key: string, value: string) => { storedConfig = value; });
     vi.stubGlobal('fetch', fetchMock);
     vi.stubGlobal('localStorage', {
-      getItem: () => JSON.stringify({
-        apiKey: 'test-key',
-        provider: 'gemini',
-        model: 'Gemma 4 26B',
-        baseUrl: 'https://generativelanguage.googleapis.com/v1beta'
-      }),
+      getItem: () => storedConfig,
       setItem
     });
     try {
       await expect(testAiConnection()).resolves.toBe('gemma-4-26b-preview');
-      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
       expect(setItem).toHaveBeenCalledWith('polesella.ai-config', expect.stringContaining('gemma-4-26b-preview'));
+      expect(fetchMock.mock.calls[2][0]).toContain('/models/gemma-4-26b-preview:generateContent');
+      const generationBody = JSON.parse(fetchMock.mock.calls[2][1]?.body as string);
+      expect(generationBody.generationConfig.maxOutputTokens).toBe(64);
     } finally {
       vi.unstubAllGlobals();
     }
