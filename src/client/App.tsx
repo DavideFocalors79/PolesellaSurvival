@@ -15,10 +15,48 @@ function StatBar({ label, value, kind }: { label: string; value: number; kind: '
 }
 
 function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
+  const modal = useRef<HTMLElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const closeHandler = useRef(onClose);
+  closeHandler.current = onClose;
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    document.body.style.overflow = 'hidden';
+    closeButton.current?.focus();
+    const handleKeyboard = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        closeHandler.current();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+
+      const focusable = [...(modal.current?.querySelectorAll<HTMLElement>(
+        'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [href], [tabindex]:not([tabindex="-1"])'
+      ) ?? [])].filter((element) => element.getClientRects().length > 0);
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener('keydown', handleKeyboard);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', handleKeyboard);
+      previousFocus?.focus();
+    };
+  }, []);
+
   return (
-    <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <section className="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
-        <header><div><span className="eyebrow">POLESELLA SURVIVAL</span><h2 id="modal-title">{title}</h2></div><button className="icon-button" onClick={onClose} aria-label="Chiudi">×</button></header>
+    <div className="modal-backdrop" onClick={(event) => event.target === event.currentTarget && onClose()}>
+      <section ref={modal} className="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <header><div><span className="eyebrow">POLESELLA SURVIVAL</span><h2 id="modal-title">{title}</h2></div><button ref={closeButton} className="icon-button" onClick={onClose} aria-label="Chiudi">×</button></header>
         <div className="modal-content">{children}</div>
       </section>
     </div>
@@ -193,7 +231,10 @@ function GameView({
           <button className="brand compact" onClick={onNew}><span className="brand-mark">P</span><span>POLESELLA<small>SURVIVAL</small></span></button>
           <div className="header-actions">
             <span className="turn-counter">TURNO <b>{game.turn.toString().padStart(3, '0')}</b></span>
-            <button onClick={onHistory}>Cronologia</button><button onClick={onSaves}>Partite</button><button onClick={onSave}>Salva</button><button onClick={onSettings}>Impostazioni</button>
+            <button onClick={onHistory} aria-label="Apri la cronologia"><span className="action-label">Cronologia</span><span className="action-short" aria-hidden="true">Storia</span></button>
+            <button onClick={onSaves} aria-label="Apri le partite salvate"><span className="action-label">Partite</span><span className="action-short" aria-hidden="true">Partite</span></button>
+            <button onClick={onSave} aria-label="Salva la partita"><span className="action-label">Salva</span><span className="action-short" aria-hidden="true">Salva</span></button>
+            <button onClick={onSettings} aria-label="Apri le impostazioni"><span className="action-label">Impostazioni</span><span className="action-short" aria-hidden="true">AI</span></button>
           </div>
         </header>
         {campaignMembers.length > 1 && <div className="turn-order" aria-label="Ordine dei protagonisti">
@@ -380,7 +421,11 @@ export default function App() {
         <>
           <header className="site-header">
             <button className="brand" onClick={() => setGame(null)}><span className="brand-mark">P</span><span>POLESELLA<small>SURVIVAL</small></span></button>
-            <nav><button onClick={() => setDialog('saves')}>Partite salvate</button><button onClick={() => setDialog('settings')}>AI & mondo</button><button className="primary" onClick={() => setDialog('new')}>Nuova partita</button></nav>
+            <nav aria-label="Navigazione principale">
+              <button onClick={() => setDialog('saves')} aria-label="Apri le partite salvate"><span className="nav-label">Partite salvate</span><span className="nav-short" aria-hidden="true">Partite</span></button>
+              <button onClick={() => setDialog('settings')} aria-label="Configura AI e mondo"><span className="nav-label">AI & mondo</span><span className="nav-short" aria-hidden="true">AI</span></button>
+              <button className="primary" onClick={() => setDialog('new')}>Nuova partita</button>
+            </nav>
           </header>
           <Setup games={games} documents={documents} onOpenGame={openGame} onNew={() => setDialog('new')} onOpenSettings={() => setDialog('settings')} onOpenSaves={() => setDialog('saves')} />
         </>
