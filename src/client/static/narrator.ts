@@ -419,7 +419,7 @@ export function buildGoogleRequest(model: string, system: string, user: object) 
 
 async function providerJson<T>(config: LocalConfig, url: string, init: RequestInit): Promise<{ ok: boolean; status: number; data: T }> {
   let lastError: unknown;
-  const attempts = 2;
+  const attempts = 3;
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     const timeout = controller ? globalThis.setTimeout(() => controller.abort(), 120_000) : undefined;
@@ -435,6 +435,10 @@ async function providerJson<T>(config: LocalConfig, url: string, init: RequestIn
         if (!response.ok) {
           if (transientStatus) {
             lastError = new Error(`errore temporaneo HTTP ${response.status}`);
+            if (response.status === 429 && attempt >= 2) {
+              const provider = config.provider === 'gemini' ? 'Gemini' : config.provider === 'openai' ? 'OpenAI' : 'Il provider configurato';
+              throw new ProviderRateLimitError(`${provider} ha raggiunto il limite di richieste.`, retryAfterSeconds ?? 30);
+            }
             if (attempt < attempts) {
               await waitBeforeRetry(response.status, retryAfterSeconds);
               continue;
@@ -455,7 +459,7 @@ async function providerJson<T>(config: LocalConfig, url: string, init: RequestIn
     } catch (error) {
       if (error instanceof ProviderRateLimitError) {
         const provider = config.provider === 'gemini' ? 'Gemini' : config.provider === 'openai' ? 'OpenAI' : 'Il provider configurato';
-        if (attempt === attempts || error.retryAfterSeconds > 60) {
+        if (attempt >= 2 || error.retryAfterSeconds > 60) {
           throw new Error(`${provider} ha raggiunto il limite di richieste. Riprova tra ${Math.max(1, Math.ceil(error.retryAfterSeconds))} secondi, verifica la quota del progetto oppure usa la modalità locale.`);
         }
         await waitBeforeRetry(429, error.retryAfterSeconds);
@@ -474,7 +478,10 @@ async function providerJson<T>(config: LocalConfig, url: string, init: RequestIn
     }
   }
   const detail = lastError instanceof Error && lastError.message ? ` (${lastError.message})` : '';
-  throw new Error(`Impossibile contattare il provider ${config.provider} dopo due tentativi${detail}. Verifica chiave, modello, URL base e CORS oppure attiva la modalità locale.`);
+  if (detail.includes('HTTP 503') && config.provider === 'gemini') {
+    throw new Error('Gemini/Gemma è temporaneamente sovraccarico (503). Attendi qualche minuto, prova l’altro modello Gemma oppure usa la modalità locale; chiave, URL e CORS non risultano il problema.');
+  }
+  throw new Error(`Impossibile contattare il provider ${config.provider} dopo ${attempts} tentativi${detail}. Verifica chiave, modello, URL base e CORS oppure attiva la modalità locale.`);
 }
 
 function parseRetryAfter(value: string | null): number | undefined {
@@ -502,7 +509,11 @@ function parseRetryAfterMessage(message: string): number | undefined {
 }
 
 async function waitBeforeRetry(status: number, suggestedWait?: number): Promise<void> {
-  const delay = status === 429 ? Math.max(1, suggestedWait ?? 30) * 1000 : 750;
+  const delay = status === 429
+    ? Math.max(1, suggestedWait ?? 30) * 1000
+    : status === 503
+      ? 3_000
+      : 1_000;
   await new Promise((resolve) => globalThis.setTimeout(resolve, delay));
 }
 

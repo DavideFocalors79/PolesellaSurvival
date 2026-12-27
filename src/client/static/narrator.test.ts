@@ -103,6 +103,34 @@ describe('AI turn response normalization', () => {
       }
   });
 
+  it('identifies repeated 503 responses as provider overload', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(new Response(
+      JSON.stringify({ error: { message: 'The model is overloaded. Please try again later.' } }),
+      { status: 503, headers: { 'Content-Type': 'application/json' } }
+    )));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('localStorage', {
+      getItem: () => JSON.stringify({
+        apiKey: 'test-key',
+        provider: 'gemini',
+        model: 'gemma-4-26b',
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta'
+      }),
+      setItem: vi.fn()
+    });
+    try {
+      const result = testAiConnection();
+      const assertion = expect(result).rejects.toThrow(/temporaneamente sovraccarico.*CORS non risultano il problema/i);
+      await vi.runAllTimersAsync();
+      await assertion;
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('reports long OpenAI rate-limit durations without retrying early', async () => {
     const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(new Response(
       JSON.stringify({ error: { message: 'Rate limit exceeded. Please try again in 6m0.5s.' } }),
