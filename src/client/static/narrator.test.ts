@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { buildGoogleRequest, compactTurnContext, normalizeTurnResult, startingItems, testAiConnection } from './narrator.ts';
+import { buildGoogleRequest, compactTurnContext, normalizeTurnResult, parseModelJson, startingItems, testAiConnection } from './narrator.ts';
 import type { GameState } from '../../shared/types.ts';
 
 describe('AI turn response normalization', () => {
@@ -90,6 +90,23 @@ describe('AI turn response normalization', () => {
     expect(body.generationConfig.responseMimeType).toBeUndefined();
     expect(body.contents[0].parts[0].text).toContain('Esegui una verifica tecnica');
     expect(body.contents[0].parts[0].text).toContain('{"check":true}');
+  });
+
+  it('extracts Gemma JSON surrounded by markdown and prose', () => {
+    const content = '*Ecco la risposta richiesta:*\\n\\n```json\\n{\"ok\":true,\"nested\":{\"text\":\"{ valido }\"}}\\n```\\nNota finale.';
+    expect(parseModelJson(content)).toEqual({ ok: true, nested: { text: '{ valido }' } });
+  });
+
+  it('extracts the first balanced JSON object from noisy output', () => {
+    expect(parseModelJson('**Risposta:** {"ok": true} Ulteriore testo')).toEqual({ ok: true });
+  });
+
+  it('skips invalid braces and parses a later valid object', () => {
+    expect(parseModelJson('Before {placeholder}; result {"ok":true}')).toEqual({ ok: true });
+  });
+
+  it('prefers the final JSON result over echoed examples', () => {
+    expect(parseModelJson('Esempio: {"ok":true}. Risultato: {"ok":false}')).toEqual({ ok: false });
   });
 
   it('reports Gemini quota errors with actionable retry timing', async () => {

@@ -379,8 +379,7 @@ async function ask(system: string, user: object, maxOutputTokens = 4_000): Promi
     if (!body.ok) throw new Error(body.data.error?.message || `Gemini: errore ${body.status}`);
     const content = body.data.candidates?.[0]?.content?.parts?.map((part) => part.text || '').join('');
     if (!content) throw new Error('Gemini ha restituito una risposta vuota');
-    const fenced = content.match(/```(?:json)?\s*([\s\S]*?)```/i);
-    return JSON.parse(fenced?.[1] || content);
+    return parseModelJson(content);
   }
   const body = await providerJson<{ error?: { message?: string }; choices?: Array<{ message?: { content?: string } }> }>(config, `${config.baseUrl}/chat/completions`, {
     method: 'POST',
@@ -396,8 +395,61 @@ async function ask(system: string, user: object, maxOutputTokens = 4_000): Promi
   if (!body.ok) throw new Error(body.data.error?.message || `AI: errore ${body.status}`);
   const content = body.data.choices?.[0]?.message?.content;
   if (!content) throw new Error('Risposta AI vuota');
-  const fenced = content.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  return JSON.parse(fenced?.[1] || content);
+  return parseModelJson(content);
+}
+
+export function parseModelJson(content: string): unknown {
+  const parsed = parseModelJsonCandidates(content);
+  return parsed.at(-1);
+}
+
+function parseModelJsonCandidates(content: string): unknown[] {
+  const fenced = [...content.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)].map((match) => match[1]);
+  const candidates = [content, ...fenced, ...extractJsonObjects(content)]
+    .filter((candidate): candidate is string => Boolean(candidate));
+  const parsed: unknown[] = [];
+  for (const candidate of candidates) {
+    try {
+      parsed.push(JSON.parse(candidate.trim()));
+    } catch {
+      continue;
+    }
+  }
+  if (!parsed.length) throw new Error('Il modello ha restituito testo non JSON. Riprova con Gemini Flash oppure passa alla modalità locale. Gemma può aggiungere testo Markdown intorno alla risposta.');
+  return parsed;
+}
+
+function extractJsonObjects(content: string): string[] {
+  const results: string[] = [];
+  for (let start = content.indexOf('{'); start >= 0; start = content.indexOf('{', start + 1)) {
+    let depth = 0;
+    let quoted = false;
+    let escaped = false;
+    let end = -1;
+    for (let index = start; index < content.length; index += 1) {
+      const character = content[index];
+      if (quoted) {
+        if (escaped) escaped = false;
+        else if (character === '\\') escaped = true;
+        else if (character === '"') quoted = false;
+      } else if (character === '"') {
+        quoted = true;
+      } else if (character === '{') {
+        depth += 1;
+      } else if (character === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          end = index;
+          break;
+        }
+      }
+    }
+    if (end >= 0) {
+      results.push(content.slice(start, end + 1));
+      start = end;
+    }
+  }
+  return results;
 }
 
 export function buildGoogleRequest(model: string, system: string, user: object, maxOutputTokens = 4_000) {
