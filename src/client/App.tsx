@@ -311,9 +311,11 @@ function SettingsContent({
         notify('Modalità narrativa locale attiva. Non servono chiave API o PDF.');
         return;
       }
-      await api.testAiConnection();
+      const verifiedModel = await api.testAiConnection();
+      setModel(verifiedModel);
+      await refresh();
       setVerified(true);
-      notify('Connessione AI verificata');
+      notify(`Connessione AI verificata · modello ${verifiedModel}`);
     } catch (error) {
       setVerified(false);
       notify((error as Error).message, true);
