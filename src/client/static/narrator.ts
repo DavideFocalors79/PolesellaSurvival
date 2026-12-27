@@ -96,6 +96,110 @@ function list(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
+function compactEdges(value: string, limit: number): string {
+  if (value.length <= limit) return value;
+  const half = Math.floor((limit - 3) / 2);
+  return `${value.slice(0, half).trim()}…${value.slice(-half).trim()}`;
+}
+
+export function compactTurnContext(state: GameState, worldDocument: string, companions: GameState[], selectedChoice: number | null) {
+  const selected = state.choices.find((choice) => choice.id === selectedChoice);
+  const persistentEvents = state.world.events.filter((event) => event.persistent);
+  const criticalEvents = state.world.events.filter((event) => event.importance === 'critical');
+  const worldAnchors = [...new Map([
+    ...persistentEvents,
+    ...criticalEvents
+  ].map((event) => [event.id, event])).values()].map((event) => ({
+    id: event.id,
+    text: compactEdges(event.text, event.importance === 'critical' ? 110 : 72),
+    critical: event.importance === 'critical',
+    persistent: event.persistent
+  }));
+  const recentEvents = [...new Map([
+    ...criticalEvents.slice(-3),
+    ...state.world.events.slice(-4)
+  ].map((event) => [event.id, event])).values()].slice(-6).map((event) => ({
+    text: event.text.slice(0, 140),
+    importance: event.importance
+  }));
+  const recentHistory = state.history.slice(-2).map((entry) => ({
+    choice: entry.choice?.slice(0, 100) || null,
+    outcome: entry.consequences?.slice(0, 220) || ''
+  }));
+  const inventory = state.inventory.map((item) => ({
+    id: item.id,
+    name: item.name.slice(0, 80),
+    quantity: item.quantity,
+    condition: item.condition,
+    use: item.function,
+    limit: item.limitation,
+    special: item.special,
+    consumable: item.consumable
+  }));
+  const otherCharacters = companions
+    .filter((character) => character.id !== state.id)
+    .map((character) => ({
+      id: character.id,
+      name: character.playerName.slice(0, 60),
+      location: character.location.slice(0, 100),
+      status: character.status
+    }));
+  const knownPeople = [
+    ...state.world.characters.filter((character) => character.status === 'dead' || character.status === 'missing'),
+    ...state.world.characters.slice(-5)
+  ];
+  const documentExcerpt = compactDocument(worldDocument, [state.location, state.summary, selected?.description || selected?.title || '']);
+  return {
+    character: state.playerName,
+    location: state.location,
+    turn: state.turn + 1,
+    stats: state.stats,
+    inventory,
+    summary: state.summary.slice(0, 450),
+    selectedChoice: selected ? {
+      id: selected.id,
+      title: selected.title.slice(0, 80),
+      description: selected.description,
+      tone: selected.tone.slice(0, 40)
+    } : null,
+    recentHistory,
+    facts: [...new Set(state.world.facts)].slice(-6).map((fact) => fact.slice(0, 140)),
+    recentEvents,
+    activeQuests: state.world.quests.filter((quest) => quest.status === 'active').map((quest) => ({
+      id: quest.id,
+      title: quest.title,
+      objective: quest.objective
+    })),
+    knownPeople: [...new Map(knownPeople.map((character) => [character.id, character])).values()].map((character) => ({
+      id: character.id, name: character.name.slice(0, 80), status: character.status
+    })),
+    locations: state.world.locations.slice(-5).map((location) => ({
+      id: location.id, name: location.name.slice(0, 80), condition: location.condition.slice(0, 80)
+    })),
+    otherCharacters,
+    relationships: state.world.relationships,
+    worldAnchors,
+    documentExcerpt
+  };
+}
+
+function compactDocument(document: string, hints: string[]): string {
+  const limit = 6_000;
+  if (!document || document.length <= limit) return document;
+  const normalizedHints = hints.flatMap((hint) => hint.toLowerCase().split(/\W+/u)).filter((word) => word.length >= 4);
+  const passages = document.split(/(?:\n{2,}|(?<=[.!?])\s+)/u).filter(Boolean);
+  const ranked = passages
+    .map((passage, index) => ({
+      passage,
+      index,
+      score: normalizedHints.reduce((total, hint) => total + (passage.toLowerCase().includes(hint) ? 1 : 0), 0)
+    }))
+    .sort((left, right) => right.score - left.score || left.index - right.index);
+  const selected = ranked.slice(0, 8).sort((left, right) => left.index - right.index).map((entry) => entry.passage);
+  const excerpt = selected.join('\n\n');
+  return excerpt.slice(0, limit) || document.slice(0, limit);
+}
+
 function normalizeItem(value: unknown): UnknownRecord | null {
   const source = record(value);
   const name = text(source.name, '', 80);
@@ -274,8 +378,9 @@ async function ask(system: string, user: object): Promise<unknown> {
         systemInstruction: { parts: [{ text: system }] },
         contents: [{ role: 'user', parts: [{ text: JSON.stringify(user) }] }],
         generationConfig: {
-          temperature: 0.85,
-          responseMimeType: 'application/json'
+          temperature: 0.65,
+          responseMimeType: 'application/json',
+          maxOutputTokens: 4_000
         }
       }),
     });
@@ -290,7 +395,8 @@ async function ask(system: string, user: object): Promise<unknown> {
     headers: { Authorization: `Bearer ${config.apiKey}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
       model: config.model,
-      temperature: 0.85,
+      temperature: 0.65,
+      max_tokens: 4_000,
       response_format: { type: 'json_object' },
       messages: [{ role: 'system', content: system }, { role: 'user', content: JSON.stringify(user) }]
     }),
@@ -431,43 +537,22 @@ export async function startingItems(names: [string, string], _world: string): Pr
 
 export async function narrateTurn(state: GameState, worldDocument: string, companions: GameState[], selectedChoice: number | null): Promise<AiTurnResult> {
   if (!localConfig().apiKey) return fallbackTurn(state, selectedChoice);
-  const config = localConfig();
-  const worldLimit = config.provider === 'gemini' ? 24_000 : 40_000;
+  const context = compactTurnContext(state, worldDocument, companions, selectedChoice);
   const result = await ask(
-    `Sei il game master di una campagna a turni con più protagonisti su uno stesso mondo.
-Il personaggio attuale deve avere una storia locale distinta e può incontrare conseguenze delle azioni degli altri protagonisti.
-Non imporre missioni obbligatorie e non resuscitare personaggi morti. Rispetta il PDF.
-Restituisci esclusivamente un oggetto JSON con questa struttura:
+    `Sei il game master di Polesella Survival. Continua la storia in italiano in modo conciso.
+Non imporre missioni obbligatorie, non resuscitare i morti e rispetta i vincoli.
+Restituisci solo questo JSON:
 {
- "narrative":"testo lungo", "consequences":"testo", "summary":"testo",
- "choices":[{"id":1,"title":"testo","description":"testo","tone":"testo"}, {"id":2,"title":"testo","description":"testo","tone":"testo"}, {"id":3,"title":"testo","description":"testo","tone":"testo"}, {"id":4,"title":"testo","description":"testo","tone":"testo"}],
+ "narrative":"2 brevi paragrafi", "consequences":"testo breve", "summary":"una riga",
+ "choices":[{"id":1,"title":"breve","description":"breve","tone":"breve"},{"id":2,"title":"breve","description":"breve","tone":"breve"},{"id":3,"title":"breve","description":"breve","tone":"breve"},{"id":4,"title":"breve","description":"breve","tone":"breve"}],
  "healthDelta":0, "hungerDelta":0, "thirstDelta":0,
- "inventory":[], "location":"luogo",
- "locations":[{"id":"id","name":"nome","description":"testo","condition":"testo"}],
- "characters":[{"id":"id","name":"nome","description":"testo","status":"alive","attitude":0,"notes":"testo"}],
- "events":[{"text":"testo","importance":"minor","persistent":false}],
+ "inventory":[{"action":"update","id":"id-esistente","name":"nome","description":"breve","function":"uso","quantity":1,"condition":100,"special":null,"limitation":null,"consumable":false}], "location":"luogo",
+ "locations":[], "characters":[],
+ "events":[{"text":"fatto breve","importance":"minor","persistent":false}],
  "quests":[], "relationships":{}, "facts":[]
 }
-Ogni choice deve avere sempre title, description e tone come stringhe. Ogni location deve avere description e condition. Ogni event deve avere text, importance tra minor/important/critical e persistent booleano.
-Tutti i delta, quantity, condition, attitude e id di scelta devono essere numeri JSON senza virgolette. Se un elenco è vuoto usa [].
-Le modifiche saranno validate dal motore; non scrivere direttamente nel database.`,
-    {
-      worldDocument: worldDocument.slice(0, worldLimit),
-      currentCharacter: state.playerName,
-      selectedChoice,
-      selectedChoiceDetails: state.choices.find((choice) => choice.id === selectedChoice),
-      stats: state.stats,
-      inventory: state.inventory,
-      location: state.location,
-      turn: state.turn + 1,
-      summary: state.summary,
-      history: state.history.slice(-8),
-      persistentWorld: state.world,
-      otherProtagonists: companions.filter((character) => character.id !== state.id).map((character) => ({
-        name: character.playerName, status: character.status, location: character.location,
-        summary: character.summary, recentEvents: character.world.events.slice(-5)
-      }))
-    }
+Se un campo resta invariato usa [] o {}. Numeri senza virgolette. Usa id esistenti per location/characters/quests/inventory update o remove; usa add solo per un oggetto nuovo. Riporta soltanto entità cambiate o nuove.`,
+    context
   );
   const parsed = turnSchema.safeParse(normalizeTurnResult(result, state.inventory, state.world, state.location));
   if (!parsed.success) {
