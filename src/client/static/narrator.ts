@@ -374,15 +374,7 @@ async function ask(system: string, user: object): Promise<unknown> {
     }>(config, `${config.baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(config.apiKey)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: system }] },
-        contents: [{ role: 'user', parts: [{ text: JSON.stringify(user) }] }],
-        generationConfig: {
-          temperature: 0.65,
-          responseMimeType: 'application/json',
-          maxOutputTokens: 4_000
-        }
-      }),
+      body: JSON.stringify(buildGoogleRequest(model, system, user)),
     });
     if (!body.ok) throw new Error(body.data.error?.message || `Gemini: errore ${body.status}`);
     const content = body.data.candidates?.[0]?.content?.parts?.map((part) => part.text || '').join('');
@@ -406,6 +398,23 @@ async function ask(system: string, user: object): Promise<unknown> {
   if (!content) throw new Error('Risposta AI vuota');
   const fenced = content.match(/```(?:json)?\s*([\s\S]*?)```/i);
   return JSON.parse(fenced?.[1] || content);
+}
+
+export function buildGoogleRequest(model: string, system: string, user: object) {
+  const isGemma = model.toLowerCase().startsWith('gemma-');
+  const payload = JSON.stringify(user);
+  return {
+    ...(isGemma ? {} : { systemInstruction: { parts: [{ text: system }] } }),
+    contents: [{
+      role: 'user',
+      parts: [{ text: isGemma ? `${system}\n\nCONTESTO E STATO JSON:\n${payload}` : payload }]
+    }],
+    generationConfig: {
+      temperature: 0.65,
+      ...(isGemma ? {} : { responseMimeType: 'application/json' }),
+      maxOutputTokens: 4_000
+    }
+  };
 }
 
 async function providerJson<T>(config: LocalConfig, url: string, init: RequestInit): Promise<{ ok: boolean; status: number; data: T }> {
@@ -497,20 +506,50 @@ async function waitBeforeRetry(status: number, suggestedWait?: number): Promise<
   await new Promise((resolve) => globalThis.setTimeout(resolve, delay));
 }
 
-export async function testAiConnection(): Promise<void> {
+export async function testAiConnection(): Promise<string> {
   const config = localConfig();
   if (!config.apiKey) throw new Error('Inserisci prima una chiave API');
   if (config.provider === 'gemini') {
     const model = config.model.replace(/^models\//, '');
-    const response = await providerJson<{ name?: string; error?: { message?: string } }>(
+    const direct = await providerJson<{ name?: string; displayName?: string; error?: { message?: string } }>(
       config,
       `${config.baseUrl}/models/${encodeURIComponent(model)}?key=${encodeURIComponent(config.apiKey)}`,
       { method: 'GET' }
     );
-    if (!response.ok || !response.data.name) {
-      throw new Error(response.data.error?.message || `Modello Gemini non disponibile (errore ${response.status}).`);
+    let canonical = direct.ok ? direct.data.name?.replace(/^models\//, '') : undefined;
+    if (!canonical) {
+      let pageToken = '';
+      let match: { name?: string } | undefined;
+      const visitedTokens = new Set<string>();
+      while (!match && !visitedTokens.has(pageToken)) {
+        visitedTokens.add(pageToken);
+        const query = `${config.baseUrl}/models?key=${encodeURIComponent(config.apiKey)}&pageSize=100${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
+        const listing = await providerJson<{
+        models?: Array<{ name?: string; displayName?: string; supportedGenerationMethods?: string[] }>;
+        nextPageToken?: string;
+        error?: { message?: string };
+      }>(
+        config,
+        query,
+        { method: 'GET' }
+      );
+        if (!listing.ok) throw new Error(listing.data.error?.message || `Catalogo modelli non disponibile (errore ${listing.status}).`);
+        const requested = normalizeModelName(config.model);
+        match = listing.data.models?.find((candidate) => {
+          if (!candidate.supportedGenerationMethods?.includes('generateContent')) return false;
+          return normalizeModelName(candidate.displayName || '') === requested
+            || normalizeModelName(candidate.name?.replace(/^models\//, '') || '') === requested;
+        });
+        pageToken = listing.data.nextPageToken || '';
+        if (!pageToken) break;
+      }
+      canonical = match?.name?.replace(/^models\//, '');
     }
-    return;
+    if (!canonical) {
+      throw new Error(`Modello “${config.model}” non trovato nel catalogo. Usa l’ID API restituito da AI Studio, ad esempio un ID gemma-…; puoi copiare il nome mostrato e l’app lo risolve automaticamente.`);
+    }
+    saveAiConfig({ model: canonical });
+    return canonical;
   }
   const result = await ask(
     'Esegui una verifica tecnica. Rispondi esclusivamente con JSON valido: {"ok":true}',
@@ -519,6 +558,11 @@ export async function testAiConnection(): Promise<void> {
   if (typeof result !== 'object' || result === null || !('ok' in result) || result.ok !== true) {
     throw new Error('Il provider ha risposto, ma non supporta il formato JSON richiesto.');
   }
+  return config.model;
+}
+
+function normalizeModelName(value: string): string {
+  return value.toLowerCase().replace(/^models\//, '').replace(/[^a-z0-9]/g, '');
 }
 
 export async function startingItems(names: [string, string], _world: string): Promise<[InventoryItem, InventoryItem]> {

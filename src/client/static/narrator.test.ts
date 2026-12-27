@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { compactTurnContext, normalizeTurnResult, startingItems, testAiConnection } from './narrator.ts';
+import { buildGoogleRequest, compactTurnContext, normalizeTurnResult, startingItems, testAiConnection } from './narrator.ts';
 import type { GameState } from '../../shared/types.ts';
 
 describe('AI turn response normalization', () => {
@@ -36,13 +36,53 @@ describe('AI turn response normalization', () => {
         setItem: vi.fn()
       });
       try {
-        await testAiConnection();
+        await expect(testAiConnection()).resolves.toBe('gemini-2.5-flash');
         expect(fetchMock).toHaveBeenCalledTimes(1);
         expect(fetchMock.mock.calls[0][0]).toContain('/models/gemini-2.5-flash?key=test-key');
         expect(fetchMock.mock.calls[0][1]?.method).toBe('GET');
       } finally {
         vi.unstubAllGlobals();
       }
+  });
+
+  it('resolves an AI Studio Gemma display name to its canonical API id', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: 'Not found' } }), {
+        status: 404, headers: { 'Content-Type': 'application/json' }
+      }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        models: [{
+          name: 'models/gemma-4-26b-preview',
+          displayName: 'Gemma 4 26B',
+          supportedGenerationMethods: ['generateContent']
+        }]
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    const setItem = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('localStorage', {
+      getItem: () => JSON.stringify({
+        apiKey: 'test-key',
+        provider: 'gemini',
+        model: 'Gemma 4 26B',
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta'
+      }),
+      setItem
+    });
+    try {
+      await expect(testAiConnection()).resolves.toBe('gemma-4-26b-preview');
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(setItem).toHaveBeenCalledWith('polesella.ai-config', expect.stringContaining('gemma-4-26b-preview'));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('sends Gemma instructions as user content', () => {
+    const body = buildGoogleRequest('gemma-3-4b-it', 'Esegui una verifica tecnica', { check: true });
+    expect(body.systemInstruction).toBeUndefined();
+    expect(body.generationConfig.responseMimeType).toBeUndefined();
+    expect(body.contents[0].parts[0].text).toContain('Esegui una verifica tecnica');
+    expect(body.contents[0].parts[0].text).toContain('{"check":true}');
   });
 
   it('reports Gemini quota errors with actionable retry timing', async () => {
