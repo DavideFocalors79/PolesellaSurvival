@@ -363,7 +363,7 @@ export function saveAiConfig(input: Partial<LocalConfig> & { apiKey?: string }):
   return aiPublicConfig();
 }
 
-async function ask(system: string, user: object): Promise<unknown> {
+async function ask(system: string, user: object, maxOutputTokens = 4_000): Promise<unknown> {
   const config = localConfig();
   if (!config.apiKey) throw new Error('AI_NOT_CONFIGURED');
   if (config.provider === 'gemini') {
@@ -374,7 +374,7 @@ async function ask(system: string, user: object): Promise<unknown> {
     }>(config, `${config.baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(config.apiKey)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(buildGoogleRequest(model, system, user)),
+      body: JSON.stringify(buildGoogleRequest(model, system, user, maxOutputTokens)),
     });
     if (!body.ok) throw new Error(body.data.error?.message || `Gemini: errore ${body.status}`);
     const content = body.data.candidates?.[0]?.content?.parts?.map((part) => part.text || '').join('');
@@ -388,7 +388,7 @@ async function ask(system: string, user: object): Promise<unknown> {
     body: JSON.stringify({
       model: config.model,
       temperature: 0.65,
-      max_tokens: 4_000,
+      max_tokens: maxOutputTokens,
       response_format: { type: 'json_object' },
       messages: [{ role: 'system', content: system }, { role: 'user', content: JSON.stringify(user) }]
     }),
@@ -400,7 +400,7 @@ async function ask(system: string, user: object): Promise<unknown> {
   return JSON.parse(fenced?.[1] || content);
 }
 
-export function buildGoogleRequest(model: string, system: string, user: object) {
+export function buildGoogleRequest(model: string, system: string, user: object, maxOutputTokens = 4_000) {
   const isGemma = model.toLowerCase().startsWith('gemma-');
   const payload = JSON.stringify(user);
   return {
@@ -412,14 +412,14 @@ export function buildGoogleRequest(model: string, system: string, user: object) 
     generationConfig: {
       temperature: 0.65,
       ...(isGemma ? {} : { responseMimeType: 'application/json' }),
-      maxOutputTokens: 4_000
+      maxOutputTokens
     }
   };
 }
 
 async function providerJson<T>(config: LocalConfig, url: string, init: RequestInit): Promise<{ ok: boolean; status: number; data: T }> {
   let lastError: unknown;
-  const attempts = 2;
+  const attempts = 3;
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     const timeout = controller ? globalThis.setTimeout(() => controller.abort(), 120_000) : undefined;
@@ -435,6 +435,10 @@ async function providerJson<T>(config: LocalConfig, url: string, init: RequestIn
         if (!response.ok) {
           if (transientStatus) {
             lastError = new Error(`errore temporaneo HTTP ${response.status}`);
+            if (response.status === 429 && attempt >= 2) {
+              const provider = config.provider === 'gemini' ? 'Gemini' : config.provider === 'openai' ? 'OpenAI' : 'Il provider configurato';
+              throw new ProviderRateLimitError(`${provider} ha raggiunto il limite di richieste.`, retryAfterSeconds ?? 30);
+            }
             if (attempt < attempts) {
               await waitBeforeRetry(response.status, retryAfterSeconds);
               continue;
@@ -455,7 +459,7 @@ async function providerJson<T>(config: LocalConfig, url: string, init: RequestIn
     } catch (error) {
       if (error instanceof ProviderRateLimitError) {
         const provider = config.provider === 'gemini' ? 'Gemini' : config.provider === 'openai' ? 'OpenAI' : 'Il provider configurato';
-        if (attempt === attempts || error.retryAfterSeconds > 60) {
+        if (attempt >= 2 || error.retryAfterSeconds > 60) {
           throw new Error(`${provider} ha raggiunto il limite di richieste. Riprova tra ${Math.max(1, Math.ceil(error.retryAfterSeconds))} secondi, verifica la quota del progetto oppure usa la modalità locale.`);
         }
         await waitBeforeRetry(429, error.retryAfterSeconds);
@@ -474,7 +478,10 @@ async function providerJson<T>(config: LocalConfig, url: string, init: RequestIn
     }
   }
   const detail = lastError instanceof Error && lastError.message ? ` (${lastError.message})` : '';
-  throw new Error(`Impossibile contattare il provider ${config.provider} dopo due tentativi${detail}. Verifica chiave, modello, URL base e CORS oppure attiva la modalità locale.`);
+  if (detail.includes('HTTP 503') && config.provider === 'gemini') {
+    throw new Error('Gemini/Gemma è temporaneamente sovraccarico (503). Attendi qualche minuto, prova l’altro modello Gemma oppure usa la modalità locale; chiave, URL e CORS non risultano il problema.');
+  }
+  throw new Error(`Impossibile contattare il provider ${config.provider} dopo ${attempts} tentativi${detail}. Verifica chiave, modello, URL base e CORS oppure attiva la modalità locale.`);
 }
 
 function parseRetryAfter(value: string | null): number | undefined {
@@ -502,7 +509,11 @@ function parseRetryAfterMessage(message: string): number | undefined {
 }
 
 async function waitBeforeRetry(status: number, suggestedWait?: number): Promise<void> {
-  const delay = status === 429 ? Math.max(1, suggestedWait ?? 30) * 1000 : 750;
+  const delay = status === 429
+    ? Math.max(1, suggestedWait ?? 30) * 1000
+    : status === 503
+      ? 3_000
+      : 1_000;
   await new Promise((resolve) => globalThis.setTimeout(resolve, delay));
 }
 
@@ -549,6 +560,16 @@ export async function testAiConnection(): Promise<string> {
       throw new Error(`Modello “${config.model}” non trovato nel catalogo. Usa l’ID API restituito da AI Studio, ad esempio un ID gemma-…; puoi copiare il nome mostrato e l’app lo risolve automaticamente.`);
     }
     saveAiConfig({ model: canonical });
+    if (canonical.toLowerCase().startsWith('gemma-')) {
+      const result = await ask(
+        'Verifica tecnica. Rispondi esclusivamente con JSON valido: {"ok":true}',
+        { check: true },
+        64
+      );
+      if (typeof result !== 'object' || result === null || !('ok' in result) || result.ok !== true) {
+        throw new Error('Il modello Gemma ha risposto, ma non è in grado di restituire il JSON richiesto.');
+      }
+    }
     return canonical;
   }
   const result = await ask(

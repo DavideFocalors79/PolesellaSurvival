@@ -56,22 +56,29 @@ describe('AI turn response normalization', () => {
           displayName: 'Gemma 4 26B',
           supportedGenerationMethods: ['generateContent']
         }]
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        candidates: [{ content: { parts: [{ text: '{"ok":true}' }] } }]
       }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
-    const setItem = vi.fn();
+    let storedConfig = JSON.stringify({
+      apiKey: 'test-key',
+      provider: 'gemini',
+      model: 'Gemma 4 26B',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta'
+    });
+    const setItem = vi.fn((_key: string, value: string) => { storedConfig = value; });
     vi.stubGlobal('fetch', fetchMock);
     vi.stubGlobal('localStorage', {
-      getItem: () => JSON.stringify({
-        apiKey: 'test-key',
-        provider: 'gemini',
-        model: 'Gemma 4 26B',
-        baseUrl: 'https://generativelanguage.googleapis.com/v1beta'
-      }),
+      getItem: () => storedConfig,
       setItem
     });
     try {
       await expect(testAiConnection()).resolves.toBe('gemma-4-26b-preview');
-      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
       expect(setItem).toHaveBeenCalledWith('polesella.ai-config', expect.stringContaining('gemma-4-26b-preview'));
+      expect(fetchMock.mock.calls[2][0]).toContain('/models/gemma-4-26b-preview:generateContent');
+      const generationBody = JSON.parse(fetchMock.mock.calls[2][1]?.body as string);
+      expect(generationBody.generationConfig.maxOutputTokens).toBe(64);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -101,6 +108,34 @@ describe('AI turn response normalization', () => {
       } finally {
         vi.unstubAllGlobals();
       }
+  });
+
+  it('identifies repeated 503 responses as provider overload', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(new Response(
+      JSON.stringify({ error: { message: 'The model is overloaded. Please try again later.' } }),
+      { status: 503, headers: { 'Content-Type': 'application/json' } }
+    )));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('localStorage', {
+      getItem: () => JSON.stringify({
+        apiKey: 'test-key',
+        provider: 'gemini',
+        model: 'gemma-4-26b',
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta'
+      }),
+      setItem: vi.fn()
+    });
+    try {
+      const result = testAiConnection();
+      const assertion = expect(result).rejects.toThrow(/temporaneamente sovraccarico.*CORS non risultano il problema/i);
+      await vi.runAllTimersAsync();
+      await assertion;
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('reports long OpenAI rate-limit durations without retrying early', async () => {
